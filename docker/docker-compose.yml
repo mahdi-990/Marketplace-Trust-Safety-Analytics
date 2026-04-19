@@ -1,0 +1,242 @@
+version: '3.8'
+
+networks:
+  trust_safety_net:
+    driver: bridge
+
+volumes:
+  hadoop_namenode:
+  hadoop_datanode:
+  hive_metastore_db:
+  airflow_db:
+  kafka_data:
+
+services:
+
+  # ─────────────────────────────────────────
+  # HADOOP - NAMENODE (HDFS Master)
+  # ─────────────────────────────────────────
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    restart: always
+    ports:
+      - "9870:9870"   # Hadoop Web UI
+      - "9000:9000"   # HDFS
+    volumes:
+      - hadoop_namenode:/hadoop/dfs/name
+    environment:
+      - CLUSTER_NAME=trust_safety_cluster
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+    networks:
+      - trust_safety_net
+
+  # ─────────────────────────────────────────
+  # HADOOP - DATANODE (HDFS Worker)
+  # ─────────────────────────────────────────
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode
+    restart: always
+    ports:
+      - "9864:9864"   # Datanode Web UI
+    volumes:
+      - hadoop_datanode:/hadoop/dfs/data
+    environment:
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+    depends_on:
+      - namenode
+    networks:
+      - trust_safety_net
+
+  # ─────────────────────────────────────────
+  # HIVE - METASTORE DATABASE (PostgreSQL)
+  # ─────────────────────────────────────────
+  hive-metastore-db:
+    image: postgres:13
+    container_name: hive-metastore-db
+    restart: always
+    environment:
+      POSTGRES_DB: metastore
+      POSTGRES_USER: hive
+      POSTGRES_PASSWORD: hive123
+    volumes:
+      - hive_metastore_db:/var/lib/postgresql/data
+    networks:
+      - trust_safety_net
+
+  # ─────────────────────────────────────────
+  # HIVE - METASTORE SERVICE
+  # ─────────────────────────────────────────
+  hive-metastore:
+    image: bde2020/hive:2.3.2-postgresql-metastore
+    container_name: hive-metastore
+    restart: always
+    ports:
+      - "9083:9083"   # Hive Metastore Thrift
+    environment:
+      - HIVE_METASTORE_DB_TYPE=postgres
+      - HIVE_METASTORE_DB_HOST=hive-metastore-db
+      - HIVE_METASTORE_DB_PORT=5432
+      - HIVE_METASTORE_DB_NAME=metastore
+      - HIVE_METASTORE_DB_USER=hive
+      - HIVE_METASTORE_DB_PASS=hive123
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+    depends_on:
+      - hive-metastore-db
+      - namenode
+    networks:
+      - trust_safety_net
+
+  # ─────────────────────────────────────────
+  # HIVE - SERVER (Query Interface)
+  # ─────────────────────────────────────────
+  hive-server:
+    image: bde2020/hive:2.3.2-postgresql-metastore
+    container_name: hive-server
+    restart: always
+    ports:
+      - "10000:10000"  # HiveServer2 JDBC
+      - "10002:10002"  # Hive Web UI
+    environment:
+      - HIVE_METASTORE_URI=thrift://hive-metastore:9083
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+    depends_on:
+      - hive-metastore
+    networks:
+      - trust_safety_net
+
+  # ─────────────────────────────────────────
+  # ZOOKEEPER (Required by Kafka)
+  # ─────────────────────────────────────────
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.0
+    container_name: zookeeper
+    restart: always
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - trust_safety_net
+
+  # ─────────────────────────────────────────
+  # KAFKA - BROKER (Streaming)
+  # ─────────────────────────────────────────
+  kafka:
+    image: confluentinc/cp-kafka:7.4.0
+    container_name: kafka
+    restart: always
+    ports:
+      - "9092:9092"   # Kafka Broker
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    depends_on:
+      - zookeeper
+    networks:
+      - trust_safety_net
+
+  # ─────────────────────────────────────────
+  # KAFKA UI (Optional but helpful)
+  # ─────────────────────────────────────────
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    restart: always
+    ports:
+      - "8080:8080"   # Kafka UI Web
+    environment:
+      KAFKA_CLUSTERS_0_NAME: trust_safety_cluster
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
+    depends_on:
+      - kafka
+    networks:
+      - trust_safety_net
+
+  # ─────────────────────────────────────────
+  # AIRFLOW - DATABASE (PostgreSQL)
+  # ─────────────────────────────────────────
+  airflow-db:
+    image: postgres:13
+    container_name: airflow-db
+    restart: always
+    environment:
+      POSTGRES_DB: airflow
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow123
+    volumes:
+      - airflow_db:/var/lib/postgresql/data
+    networks:
+      - trust_safety_net
+
+  # ─────────────────────────────────────────
+  # AIRFLOW - INIT (Runs once to set up DB)
+  # ─────────────────────────────────────────
+  airflow-init:
+    image: apache/airflow:2.8.1
+    container_name: airflow-init
+    depends_on:
+      - airflow-db
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow123@airflow-db/airflow
+      AIRFLOW__CORE__FERNET_KEY: 'ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg='
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    command: >
+      bash -c "airflow db init &&
+               airflow users create --username admin --password admin123
+               --firstname Admin --lastname User --role Admin
+               --email admin@trustsafety.com"
+    networks:
+      - trust_safety_net
+
+  # ─────────────────────────────────────────
+  # AIRFLOW - WEBSERVER
+  # ─────────────────────────────────────────
+  airflow-webserver:
+    image: apache/airflow:2.8.1
+    container_name: airflow-webserver
+    restart: always
+    ports:
+      - "8081:8080"   # Airflow Web UI
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow123@airflow-db/airflow
+      AIRFLOW__CORE__FERNET_KEY: 'ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg='
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    volumes:
+      - ../orchestration/dags:/opt/airflow/dags
+    depends_on:
+      - airflow-init
+    command: webserver
+    networks:
+      - trust_safety_net
+
+  # ─────────────────────────────────────────
+  # AIRFLOW - SCHEDULER
+  # ─────────────────────────────────────────
+  airflow-scheduler:
+    image: apache/airflow:2.8.1
+    container_name: airflow-scheduler
+    restart: always
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow123@airflow-db/airflow
+      AIRFLOW__CORE__FERNET_KEY: 'ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg='
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    volumes:
+      - ../orchestration/dags:/opt/airflow/dags
+    depends_on:
+      - airflow-init
+    command: scheduler
+    networks:
+      - trust_safety_net
